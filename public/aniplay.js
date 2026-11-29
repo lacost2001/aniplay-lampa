@@ -2,7 +2,8 @@
   // No 'use strict': old webOS engines (Chromium 38) reject legal ES2015 patterns in strict mode.
   if (window.aniplay_lampa_ready) return;
   window.aniplay_lampa_ready = true;
-  var VERSION = '1.4.1';
+  var VERSION = '1.4.2';
+  var LEGACY_VEOVEO_EDGE = 'https://aniplay-web.vercel.app';
   // Some TV builds of Lampa inject plugins without document.currentScript.
   function pluginSrc() {
     if (document.currentScript && document.currentScript.src) return document.currentScript.src;
@@ -127,7 +128,16 @@
 
   // Veoveo and Collaps extractors on TV: read only literal config, never run provider JS.
   var VEOVEO = /^https:\/\/(geralovod\.link|tazaromikaz\.link|player\.shortener2\.link|kurolesya\.link)(\/|$)/;
-  var COLLAPS = /^https:\/\/([a-z0-9-]+\.)*(ortified\.ws|collaps\.me|collaps\.org)(\/|$)/i;
+  var COLLAPS = /^https:\/\/([a-z0-9-]+\.)*(ortified\.ws|collaps\.me|collaps\.org|namy\.ws|kinogram\.best|luxembd\.ws)(\/|$)/i;
+
+  function veoveoEdgeUrl(url) {
+    if (!needsLegacyTls()) return url;
+    return String(url || '')
+      .replace(/^https:\/\/player\.shortener2\.link(?=\/|$)/, LEGACY_VEOVEO_EDGE + '/veoveo-current')
+      .replace(/^https:\/\/tazaromikaz\.link(?=\/|$)/, LEGACY_VEOVEO_EDGE + '/veoveo-alt')
+      .replace(/^https:\/\/geralovod\.link(?=\/|$)/, LEGACY_VEOVEO_EDGE + '/veoveo-player')
+      .replace(/^https:\/\/kurolesya\.link(?=\/|$)/, LEGACY_VEOVEO_EDGE + '/veoveo-legacy');
+  }
 
   function xget(url, headers, done, timeoutMs) {
     var xhr = new XMLHttpRequest(), finished = false;
@@ -189,17 +199,18 @@
   }
 
   function veoveoOnTv(url, isSeries, season, episode, preferredVariant, done) {
-    xget(url, {}, function (error, html) {
+    xget(veoveoEdgeUrl(url), {}, function (error, html) {
       if (error) return done(null);
       var base = (html.match(/window\.ENV_BASE_URL\s*=\s*['"]([^'"]+)/) || [])[1] || '', movieId = param(url, 'movie_id');
       if (!VEOVEO.test(base) || !/\/balancer-api\/proxy\/playlists$/.test(base) || !/^\d+$/.test(movieId)) return done(null);
       var raw = (html.match(/window\.REQUEST_HEADERS\s*=\s*({[^;]+})/) || [])[1] || '', headers = {}, re = /['"]([^'"]+)['"]\s*:\s*['"]([^'"]*)['"]/g, m;
       while ((m = re.exec(raw))) if (m[1] === 'DLE-API-TOKEN' || m[1] === 'Iframe-Request-Id') headers[m[1]] = m[2];
       if (!headers['DLE-API-TOKEN']) return done(null);
+      var fetchBase = veoveoEdgeUrl(base);
       var q = 'domain=' + encodeURIComponent(url) + '&locale=ru-RU&tz=UTC&referrer_host=' + encodeURIComponent('http://localhost');
-      xget(base + '/catalog-api/contents/' + movieId + '/available?' + q, headers, function (error2, text) {
+      xget(fetchBase + '/catalog-api/contents/' + movieId + '/available?' + q, headers, function (error2, text) {
         try { if (error2 || JSON.parse(text).available !== true) return done(null); } catch (e) { return done(null); }
-        xget(base + '/catalog-api/episodes?content-id=' + movieId, headers, function (error3, text2) {
+        xget(fetchBase + '/catalog-api/episodes?content-id=' + movieId, headers, function (error3, text2) {
           var picked = null;
           try { if (!error3) picked = veoveoPick(JSON.parse(text2), isSeries, season, episode, param(url, 'episode_variant_id'), preferredVariant); } catch (e) {}
           done(picked);
@@ -264,17 +275,34 @@
     return null;
   }
 
+  function signOnServer(streamUrl, referer, done) {
+    var server = serverBase();
+    if (!useStreamProxy() || !needsLegacyTls() || !server || !/^https:\/\//i.test(streamUrl || '') || streamUrl.indexOf(server + '/api/stream/') === 0) {
+      return done(streamUrl);
+    }
+    var q = 'url=' + encodeURIComponent(streamUrl) + (referer ? '&referer=' + encodeURIComponent(referer) : '');
+    xget(server + '/api/sign-stream?' + q, {}, function (err, text) {
+      try {
+        var parsed = !err && text && JSON.parse(text);
+        if (parsed && parsed.url) return done(parsed.url);
+      } catch (e) {}
+      done(streamUrl);
+    }, 6000);
+  }
+
   function enrichOnTv(raw, isSeries, season, episode, preferredVariant, done) {
     if (raw.url) return done(raw);
     if (raw.iframeUrl && VEOVEO.test(raw.iframeUrl)) {
       veoveoOnTv(raw.iframeUrl, isSeries, season, episode, preferredVariant, function (picked) {
         if (picked && picked.url) {
-          done({ url: picked.url, source: raw.source, variant: picked.variant, variants: picked.variants, notice: picked.notice || raw.notice });
+          signOnServer(picked.url, raw.iframeUrl, function (signedUrl) {
+            done({ url: signedUrl, source: raw.source, variant: picked.variant, variants: picked.variants, notice: picked.notice || raw.notice });
+          });
         } else done(raw);
       });
       return;
     }
-    if (raw.iframeUrl && COLLAPS.test(raw.iframeUrl)) {
+    if (raw.iframeUrl && COLLAPS.test(raw.iframeUrl) && !needsLegacyTls()) {
       collapsOnTv(raw.iframeUrl, season, episode, function (picked) {
         if (picked && picked.url) {
           done({ url: picked.url, source: raw.source, subtitles: picked.subtitles, notice: raw.notice });
@@ -297,7 +325,9 @@
     var cKey = cacheKey(card, source, season, episode, preferredVariant);
 
     if (customStreamUrl) {
-      launch({ url: customStreamUrl, source: source, variant: preferredVariant });
+      signOnServer(customStreamUrl, '', function (signedCustom) {
+        launch({ url: signedCustom, source: source, variant: preferredVariant });
+      });
       return;
     }
     var cached = getResolved(cKey);
@@ -423,7 +453,6 @@
     xget(server + '/api/resolve?' + q, {}, function (error, text) {
       var data; try { data = JSON.parse(text); } catch (e) { return finish(''); }
       if (error || !data) return finish('');
-      if (!data.url && needsLegacyTls()) return finish('');
       enrichOnTv(data, query.type === 'tv', season, episode, '', function (resolved) {
         if (resolved && resolved.url) {
           putResolved(cacheKey(card, source, season, episode, ''), resolved);
@@ -454,7 +483,7 @@
       entries.sort(function (a, b) { return Number(b.id === (saved || {}).source) - Number(a.id === (saved || {}).source); });
       if (!entries.length) { Lampa.Noty.show('Провайдеры пока не предоставили источников для этого тайтла'); back(); return; }
       var shouldProbe = settingBool('aniplay_probe_quality', true);
-      var probe = shouldProbe ? entries.filter(function (s) { return s.supported && (!needsLegacyTls() || s.proxyReady !== false); }).slice(0, 4) : [];
+      var probe = shouldProbe ? entries.filter(function (s) { return s.supported; }).slice(0, 4) : [];
       var quality = {}, left = probe.length, shown = false, token = ++generation;
       function show() {
         if (shown || token !== generation) return;

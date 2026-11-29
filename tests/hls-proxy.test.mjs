@@ -131,7 +131,7 @@ test('proxy=1 enriches IMDb titles via Kinopoisk to unlock Collaps, rewrites HLS
   }
 });
 
-test('LG webOS 3.0 (UH750, Chr0me/38) client requests proxy=1 and plays proxied stream without hitting Let\'s Encrypt hosts', () => {
+test('LG webOS 3.0 (UH750, Chr0me/38) client plays Collaps and bridges Veoveo via GlobalSign edge + /api/sign-stream without hitting Let\'s Encrypt hosts', () => {
   let manifest, selection;
   const played = [], requestedUrls = [];
   const element = { on() { return this; }, eq() { return this; }, append() { return this; }, find() { return { length: 0 }; } };
@@ -159,7 +159,7 @@ test('LG webOS 3.0 (UH750, Chr0me/38) client requests proxy=1 and plays proxied 
         this.responseText = JSON.stringify({
           sources: [
             { id: 'Collaps_1', name: 'Collaps', supported: true, proxyReady: true },
-            { id: 'Veoveo_1', name: 'Veoveo', supported: true, proxyReady: false },
+            { id: 'Veoveo_1', name: 'Veoveo · 2 озвучек', supported: true, proxyReady: true },
           ],
           seasons: []
         });
@@ -169,10 +169,32 @@ test('LG webOS 3.0 (UH750, Chr0me/38) client requests proxy=1 and plays proxied 
           proxied: true,
           source: 'Collaps_1'
         });
-      } else if (this.url.includes('/api/stream/playlist.m3u8')) {
+      } else if (this.url.includes('/api/resolve?') && this.url.includes('Veoveo_1')) {
+        this.responseText = JSON.stringify({
+          iframeUrl: 'https://player.shortener2.link/balancer-api/iframe?movie_id=77',
+          source: 'Veoveo_1'
+        });
+      } else if (this.url.startsWith('https://aniplay-web.vercel.app/veoveo-current/balancer-api/iframe?')) {
+        this.responseText = "window.ENV_BASE_URL='https://player.shortener2.link/balancer-api/proxy/playlists';window.REQUEST_HEADERS={'DLE-API-TOKEN':'tok'};";
+      } else if (this.url.startsWith('https://aniplay-web.vercel.app/veoveo-current/balancer-api/proxy/playlists/catalog-api/contents/77/available?')) {
+        this.responseText = JSON.stringify({ available: true });
+      } else if (this.url.startsWith('https://aniplay-web.vercel.app/veoveo-current/balancer-api/proxy/playlists/catalog-api/episodes?content-id=77')) {
+        this.responseText = JSON.stringify([{
+          episodeVariants: [
+            { id: 1, title: 'Дубляж', filepath: 'https://player.shortener2.link/content-router/r/1/dub.m3u8' },
+            { id: 2, title: 'Гоблин', filepath: 'https://player.shortener2.link/content-router/r/2/gob.m3u8' }
+          ]
+        }]);
+      } else if (this.url.startsWith('https://aniplay-lampa.onrender.com/api/sign-stream?')) {
+        const raw = new URL(this.url).searchParams.get('url');
+        this.responseText = JSON.stringify({
+          url: 'https://aniplay-lampa.onrender.com/api/stream/playlist.m3u8?signed=' + encodeURIComponent(raw),
+          proxied: true
+        });
+      } else if (this.url.startsWith('https://aniplay-lampa.onrender.com/api/stream/playlist.m3u8')) {
         this.responseText = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nv.m3u8';
       } else {
-        throw Error('Legacy TV must not hit non-proxied or Let\'s Encrypt URLs during probe/play: ' + this.url);
+        throw Error('Legacy TV must never hit Let\'s Encrypt URLs directly: ' + this.url);
       }
       this.onload?.();
     }
@@ -192,14 +214,17 @@ test('LG webOS 3.0 (UH750, Chr0me/38) client requests proxy=1 and plays proxied 
 
   const movieCard = { id: 603, title: 'Матрица', media_type: 'movie', source: 'tmdb' };
   manifest.onContextLauch(movieCard);
-  selection.onSelect(selection.items[0]); // Выбрать источник -> probes only proxyReady on legacy TV -> shows picker!
-  assert.ok(requestedUrls.some(u => u.includes('/api/sources?') && u.includes('proxy=1')));
+  selection.onSelect(selection.items[0]); // Выбрать источник -> probes BOTH Collaps and Veoveo over GlobalSign hosts!
+  assert.ok(requestedUrls.every(u => u.startsWith('https://aniplay-lampa.onrender.com/') || u.startsWith('https://aniplay-web.vercel.app/')));
   assert.match(selection.items[0].title, /Collaps · 1080p/);
-  assert.match(selection.items[0].subtitle, /облако/);
+  assert.match(selection.items[1].title, /Veoveo · 2 озвучек · 1080p/);
 
-  selection.onSelect(selection.items[0]); // Play Collaps_1 (uses cached resolved URL!)
+  // Pick Veoveo -> opens voiceover menu -> pick "Гоблин" -> signs Goblin URL on Render and plays!
+  selection.onSelect(selection.items[1]);
+  assert.equal(selection.items.length, 2);
+  selection.onSelect(selection.items[1]); // Гоблин
   assert.equal(played.length, 1);
-  assert.equal(played[0].url, 'https://aniplay-lampa.onrender.com/api/stream/playlist.m3u8?p=abc&s=xyz');
+  assert.match(played[0].url, /^https:\/\/aniplay-lampa\.onrender\.com\/api\/stream\/playlist\.m3u8\?signed=.*gob\.m3u8/);
 });
 
 test('server unlocks Collaps directly via IMDb ID and Wikidata P2603 even when kinobd.net is down (523)', async () => {

@@ -4,9 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { flattenPlayerProviders } from './lib/playerSources.js';
 import { isCollapsUrl, parseCollapsPlayback } from './lib/streamExtractor.js';
 import { isVeoveoUrl, resolveVeoveo } from './lib/veoveoData.js';
-import { proxyStreamRequest, requestOrigin, signStreamUrl, STREAM_CORS_HEADERS } from './lib/hlsProxy.js';
+import { isSignableClientStream, proxyStreamRequest, requestOrigin, signStreamUrl, STREAM_CORS_HEADERS } from './lib/hlsProxy.js';
 
-export const VERSION = '1.4.1';
+export const VERSION = '1.4.2';
 
 export function identity(query) {
   const id = query.get('id'), type = query.get('type');
@@ -193,6 +193,19 @@ export function createApp({ read = remote, streamFetch = fetch, apiKey = process
       if (url.pathname === '/health') return json(200, { ok: true, version: VERSION, configured: !!apiKey, streamProxy: true });
       if (url.pathname === '/aniplay.js') { res.setHeader('Content-Type', 'application/javascript; charset=utf-8'); res.end(await readFile(new URL('./public/aniplay.js', import.meta.url))); return; }
       if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await readFile(new URL('./public/index.html', import.meta.url))); return; }
+      if (url.pathname === '/api/sign-stream') {
+        const rawTarget = url.searchParams.get('url') || '';
+        if (!isSignableClientStream(rawTarget)) return json(400, { error: 'Недопустимый поток для подписи' });
+        const rawRef = url.searchParams.get('referer') || '';
+        let referer = '';
+        try {
+          const refUrl = rawRef ? new URL(rawRef) : null;
+          if (refUrl && refUrl.protocol === 'https:' && (isCollapsUrl(refUrl.href) || isVeoveoUrl(refUrl.href))) referer = refUrl.origin;
+        } catch { /* optional */ }
+        const isDirectVideoFile = /\.(mp4|webm)(?:[?#]|$)/i.test(rawTarget);
+        const signed = signStreamUrl({ origin: requestOrigin(req), secret: streamSecret, url: rawTarget, referer, kind: isDirectVideoFile ? undefined : 'playlist' });
+        return json(200, { url: signed, proxied: true });
+      }
       if (!['/api/details', '/api/sources', '/api/resolve'].includes(url.pathname)) return json(404, { error: 'Не найдено' });
       const item = identity(url.searchParams);
       if (url.pathname === '/api/details') {
@@ -214,7 +227,7 @@ export function createApp({ read = remote, streamFetch = fetch, apiKey = process
           name: s.label,
           provider: s.provider,
           supported: playable(s.iframeUrl, item.type),
-          proxyReady: cloudProxyRank(s.iframeUrl, item.type) >= 2,
+          proxyReady: playable(s.iframeUrl, item.type),
         })),
         seasons: bundle.seasons,
       });
