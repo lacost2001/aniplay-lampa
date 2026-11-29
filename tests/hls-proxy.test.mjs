@@ -201,3 +201,51 @@ test('LG webOS 3.0 (UH750, Chr0me/38) client requests proxy=1 and plays proxied 
   assert.equal(played.length, 1);
   assert.equal(played[0].url, 'https://aniplay-lampa.onrender.com/api/stream/playlist.m3u8?p=abc&s=xyz');
 });
+
+test('server unlocks Collaps directly via IMDb ID and Wikidata P2603 even when kinobd.net is down (523)', async () => {
+  const app = createApp({
+    apiKey: 'test',
+    read: async url => {
+      if (url.includes('api.themoviedb.org/3/movie/603?')) {
+        return JSON.stringify({ title: 'Матрица', release_date: '1999-03-30', imdb_id: 'tt0133093', original_language: 'en' });
+      }
+      if (url.includes('/api/players?imdb=tt0133093')) {
+        return JSON.stringify([{ type: 'Veoveo', iframeUrl: 'https://player.shortener2.link/balancer-api/iframe?movie_id=77' }]);
+      }
+      if (url.includes('kinobd.net')) throw Error('Источник ответил 523');
+      if (url === 'https://api.ortified.ws/embed/imdb/tt0133093') {
+        return `hls: "https://s1.interkh.com/301/master.m3u8", audio: {"names":["Рус. Дублированный","НТВ","Eng.Original"]}`;
+      }
+      if (url.includes('api.themoviedb.org/3/tv/7701/external_ids')) {
+        return JSON.stringify({ imdb_id: null, wikidata_id: 'Q4316000' });
+      }
+      if (url.includes('api.themoviedb.org/3/tv/7701?')) {
+        return JSON.stringify({ name: 'Бригада', original_language: 'ru', first_air_date: '2002-09-23', seasons: [{ season_number: 1, episode_count: 15 }] });
+      }
+      if (url.includes('www.wikidata.org/wiki/Special:EntityData/Q4316000.json')) {
+        return JSON.stringify({ entities: { Q4316000: { claims: { P2603: [{ mainsnak: { datavalue: { value: '77039' } } }] } } } });
+      }
+      if (url.includes('/api/players?kinopoisk=77039')) return JSON.stringify([]);
+      if (url === 'https://api.ortified.ws/embed/kp/77039') {
+        return `seasons: [{"season":1,"episodes":[{"episode":1,"hls":"https://s1.interkh.com/77039/1-1.m3u8"}]}]`;
+      }
+      throw Error('Unexpected URL: ' + url);
+    }
+  });
+
+  const server = createServer(app);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const m = await (await fetch(`${base}/api/sources?id=603&type=movie&proxy=1`)).json();
+    assert.match(m.sources[0].id, /^Collaps/);
+    assert.match(m.sources[0].name, /2 озвучек/);
+    assert.equal(m.sources[0].proxyReady, true);
+
+    const ruSeries = await (await fetch(`${base}/api/sources?id=7701&type=tv&proxy=1`)).json();
+    assert.match(ruSeries.sources[0].id, /^Collaps/);
+    assert.equal(ruSeries.sources[0].proxyReady, true);
+  } finally {
+    await new Promise(r => server.close(r));
+  }
+});

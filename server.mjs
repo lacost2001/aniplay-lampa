@@ -6,7 +6,7 @@ import { isCollapsUrl, parseCollapsPlayback } from './lib/streamExtractor.js';
 import { isVeoveoUrl, resolveVeoveo } from './lib/veoveoData.js';
 import { proxyStreamRequest, requestOrigin, signStreamUrl, STREAM_CORS_HEADERS } from './lib/hlsProxy.js';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.4.1';
 
 export function identity(query) {
   const id = query.get('id'), type = query.get('type');
@@ -20,8 +20,12 @@ export function positive(value) {
 export async function remote(url, headers = {}, redirects = 0) {
   const u = new URL(url);
   if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') ||
-      !(['api.themoviedb.org', 'p2.ddbb.lol', 'a.ddbb.live', 'kinobd.net'].includes(u.hostname) || isCollapsUrl(url) || isVeoveoUrl(url))) throw Error('Недопустимый источник');
-  const response = await fetch(u, { headers, redirect: 'manual', signal: AbortSignal.timeout(12000) });
+      !(['api.themoviedb.org', 'p2.ddbb.lol', 'a.ddbb.live', 'kinobd.net', 'www.wikidata.org'].includes(u.hostname) || isCollapsUrl(url) || isVeoveoUrl(url))) throw Error('Недопустимый источник');
+  const mergedHeaders = {
+    'User-Agent': 'AniPlayLampa/1.4 (+https://github.com/lacost2001/aniplay-lampa)',
+    ...headers,
+  };
+  const response = await fetch(u, { headers: mergedHeaders, redirect: 'manual', signal: AbortSignal.timeout(12000) });
   if ([301, 302, 303, 307, 308].includes(response.status)) {
     if (redirects >= 3) throw Error('Слишком много перенаправлений');
     const location = response.headers.get('location');
@@ -80,14 +84,23 @@ export function createApp({ read = remote, streamFetch = fetch, apiKey = process
     }));
     return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   }
-  async function mapKinopoiskId(details, item, imdb) {
-    try {
-      if (/^tt\d+$/.test(imdb || '')) {
+  async function mapKinopoiskId(details, item, imdb, wikidataId) {
+    if (/^Q\d+$/.test(wikidataId || '')) {
+      try {
+        const wd = JSON.parse(await read(`https://www.wikidata.org/wiki/Special:EntityData/${encodeURIComponent(wikidataId)}.json`));
+        const kp = wd?.entities?.[wikidataId]?.claims?.P2603?.[0]?.mainsnak?.datavalue?.value;
+        if (/^\d+$/.test(String(kp || ''))) return String(kp);
+      } catch { /* fall through to kinobd */ }
+    }
+    if (/^tt\d+$/.test(imdb || '')) {
+      try {
         const mapped = JSON.parse(await read(`https://kinobd.net/api/films/search/imdb_id?q=${encodeURIComponent(imdb)}`));
         const films = mapped?.data || (Array.isArray(mapped) ? mapped : []);
         const kp = films[0]?.kinopoisk_id || films[0]?.kp_id || films[0]?.id;
         if (/^\d+$/.test(String(kp || ''))) return String(kp);
-      }
+      } catch { /* kinobd imdb_id route may be unavailable; continue to title search */ }
+    }
+    try {
       const query = details.title || details.name || details.original_title || details.original_name || '';
       const year = String(details.release_date || details.first_air_date || '').slice(0, 4);
       if (!query || !year) return '';
@@ -103,25 +116,54 @@ export function createApp({ read = remote, streamFetch = fetch, apiKey = process
       return /^\d+$/.test(String(kp || '')) ? String(kp) : '';
     } catch { return ''; }
   }
+  async function probeDirectCollaps(imdb, kpId, originalLanguage = '') {
+    const slug = imdb ? `imdb/${encodeURIComponent(imdb)}` : kpId ? `kp/${encodeURIComponent(kpId)}` : '';
+    if (!slug) return [];
+    const embedUrl = `https://api.ortified.ws/embed/${slug}`;
+    try {
+      const html = await read(embedUrl);
+      const parsed = parseCollapsPlayback(html, 1, 1);
+      if (!parsed?.hlsUrl && !/\bseasons\s*:\s*\[/.test(html)) return [];
+      const names = Array.isArray(parsed?.audioNames) ? parsed.audioNames : [];
+      const provider = names.length
+        ? { type: 'Collaps', iframeUrl: embedUrl, translations: names.map((name, i) => ({ id: i + 1, name, iframeUrl: embedUrl })) }
+        : { type: 'Collaps', iframeUrl: embedUrl, language: originalLanguage === 'ru' ? 'ru' : undefined };
+      return filterProvidersForTv([provider], originalLanguage).filter(s => /^https:\/\//.test(s.iframeUrl));
+    } catch {
+      return [];
+    }
+  }
   async function loadTitleBundle(item) {
     const cached = cache.get(item.key);
     if (cached && cached.expires > Date.now()) return cached;
     const details = await tmdb(`${item.type}/${item.id}`);
     const seasons = (details.seasons || []).filter(s => s.season_number > 0).map(s => ({ number: s.season_number, count: s.episode_count }));
     let imdb = details.imdb_id || details.external_ids?.imdb_id;
+    let wikidataId = details.external_ids?.wikidata_id || '';
     if (!imdb) {
-      try { imdb = (await tmdb(`${item.type}/${item.id}/external_ids`)).imdb_id; } catch { /* Optional if Kinopoisk mapping succeeds. */ }
+      try {
+        const ext = await tmdb(`${item.type}/${item.id}/external_ids`);
+        imdb = ext.imdb_id;
+        wikidataId = ext.wikidata_id || wikidataId;
+      } catch { /* Optional if Kinopoisk mapping succeeds. */ }
     }
     const validImdb = /^tt\d+$/.test(imdb || '') ? imdb : '';
     let rawProviders = validImdb ? await fetchDdbb('imdb', validImdb) : [];
     let list = filterProvidersForTv(rawProviders, details.original_language || '').filter(s => /^https:\/\//.test(s.iframeUrl));
-    // DDBB exposes Collaps streams under kinopoisk IDs even when imdb returns only Veoveo/Alloha.
+    let kpId = '';
     if (!hasCollapsEntry(list)) {
-      const kpId = await mapKinopoiskId(details, item, validImdb);
+      kpId = await mapKinopoiskId(details, item, validImdb, wikidataId);
       if (!validImdb && !kpId) throw Error('У тайтла нет IMDb ID: поиск по одному названию небезопасен');
       if (kpId) {
         rawProviders = [...rawProviders, ...(await fetchDdbb('kinopoisk', kpId))];
         list = filterProvidersForTv(rawProviders, details.original_language || '').filter(s => /^https:\/\//.test(s.iframeUrl));
+      }
+    }
+    // Direct Collaps fallback via verified IMDb or Kinopoisk ID when aggregators or kinobd are down.
+    if (!hasCollapsEntry(list) && (validImdb || kpId)) {
+      const directCollaps = await probeDirectCollaps(validImdb, kpId, details.original_language || '');
+      if (directCollaps.length) {
+        list = [...new Map([...list, ...directCollaps].map(s => [s.key, s])).values()];
       }
     }
     list.sort((a, b) => Number(playable(b.iframeUrl, item.type)) - Number(playable(a.iframeUrl, item.type)));

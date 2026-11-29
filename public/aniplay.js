@@ -2,7 +2,7 @@
   // No 'use strict': old webOS engines (Chromium 38) reject legal ES2015 patterns in strict mode.
   if (window.aniplay_lampa_ready) return;
   window.aniplay_lampa_ready = true;
-  var VERSION = '1.4.0';
+  var VERSION = '1.4.1';
   // Some TV builds of Lampa inject plugins without document.currentScript.
   function pluginSrc() {
     if (document.currentScript && document.currentScript.src) return document.currentScript.src;
