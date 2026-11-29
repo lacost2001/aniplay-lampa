@@ -1,1 +1,65 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AniPlay для Lampa</title><style>body{margin:4em auto;padding:0 1.5em;max-width:680px;background:#10121b;color:#eee;font:18px system-ui;line-height:1.7}code{color:#c4a5ff;overflow-wrap:anywhere}a{color:#c4a5ff}</style><h1>AniPlay для Lampa</h1><p>В Lampa откройте «Настройки → Расширения → Добавить плагин» и вставьте адрес:</p><code id="url"></code><p>Перезапустите Lampa. На карточке фильма или сериала удерживайте ОК и выберите «Смотреть через AniPlay».</p><p>Пункт AniPlay в боковом меню открывает локальную историю. Данные аккаунта с сайтом пока не синхронизируются.</p><p><a href="https://github.com/lacost2001/aniplay-lampa">Репозиторий и инструкция</a></p><script>document.getElementById('url').textContent=location.origin+'/aniplay.js';</script></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AniPlay для Lampa</title>
+  <style>
+    body { margin: 3.5em auto; padding: 0 1.5em; max-width: 720px; background: #0d0f17; color: #f1f3fa; font: 17px/1.65 system-ui, -apple-system, sans-serif; }
+    h1 { font-size: 1.8em; margin-bottom: .3em; }
+    .card { background: #161926; border: 1px solid #ffffff18; border-radius: 16px; padding: 1.2em 1.4em; margin: 1.2em 0; }
+    .row { display: flex; flex-wrap: wrap; gap: .7em; align-items: center; justify-content: space-between; }
+    code { color: #c4a5ff; font-size: 1em; overflow-wrap: anywhere; }
+    button { background: #8b5cf6; color: #fff; border: 0; border-radius: 10px; padding: .55em 1em; font: inherit; font-size: .9em; font-weight: 600; cursor: pointer; }
+    button:hover { background: #7c3aed; }
+    .status { display: inline-block; font-size: .85em; padding: .25em .7em; border-radius: 999px; background: #ffffff12; color: #cbd5e1; }
+    .status.ok { background: #10b98126; color: #6ee7b7; }
+    .status.warn { background: #f59e0b26; color: #fcd34d; }
+    ol { padding-left: 1.3em; }
+    li { margin: .4em 0; }
+    a { color: #c4a5ff; }
+  </style>
+</head>
+<body>
+  <h1>AniPlay для Lampa</h1>
+  <span id="status" class="status">Проверка сервера…</span>
+
+  <div class="card">
+    <p style="margin-top:0">Ссылка для подключения плагина в Lampa:</p>
+    <div class="row">
+      <code id="url"></code>
+      <button id="copy" type="button">Скопировать</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>Как подключить на телевизоре или приставке:</strong>
+    <ol>
+      <li>Откройте в Lampa: <b>Настройки → Расширения → Добавить плагин</b>.</li>
+      <li>Вставьте ссылку выше и перезапустите Lampa.</li>
+      <li>Откройте карточку фильма или сериала и нажмите кнопку <b>AniPlay</b> (или удерживайте ОК → «Смотреть через AniPlay»).</li>
+    </ol>
+  </div>
+
+  <p style="color:#94a3b8;font-size:.92em">Пункт <b>AniPlay</b> в боковом меню открывает историю просмотра на этом устройстве. Поддерживаются русские озвучки, субтитры, сохранение позиции, автопереход к следующей серии и облачный HLS-прокси для старых ТВ LG webOS / Samsung.</p>
+  <p><a href="https://github.com/lacost2001/aniplay-lampa">Репозиторий и документация</a></p>
+
+  <script>
+    var pluginUrl = location.origin + '/aniplay.js';
+    document.getElementById('url').textContent = pluginUrl;
+    document.getElementById('copy').onclick = function () {
+      var btn = this;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(pluginUrl).then(function () { btn.textContent = 'Скопировано ✓'; setTimeout(function () { btn.textContent = 'Скопировать'; }, 2000); });
+      }
+    };
+    fetch('/health').then(function (r) { return r.json(); }).then(function (d) {
+      var el = document.getElementById('status');
+      if (d && d.configured) { el.className = 'status ok'; el.textContent = 'Сервер v' + d.version + ' готов · TMDb + HLS-прокси подключены'; }
+      else { el.className = 'status warn'; el.textContent = 'Сервер v' + ((d && d.version) || '?') + ' запущен · укажите TMDB_API_KEY'; }
+    }).catch(function () {
+      document.getElementById('status').textContent = 'Не удалось проверить статус /health';
+    });
+  </script>
+</body>
+</html>
